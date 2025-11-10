@@ -3,9 +3,10 @@ require __DIR__ . '/bootstrap.php';
 
 header('Content-Type: application/json; charset=utf-8');
 
-$metodo = $_SERVER['REQUEST_METHOD'];
-$acao = $_GET['action'] ?? ($_POST['action'] ?? '');
 $jsonFlags = JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES;
+
+$rawAction = $_GET['action'] ?? $_POST['action'] ?? '';
+$acao = is_string($rawAction) ? strtolower(trim($rawAction)) : '';
 
 $payload = null;
 $entradaBruta = file_get_contents('php://input');
@@ -21,72 +22,98 @@ if ($acao === '') {
     exit;
 }
 
-$token = $_GET['token'] ?? $_POST['token'] ?? ($payload['token'] ?? null);
-if ($token === null) {
-    echo json_encode(['erro' => 'Token obrigatório.'], $jsonFlags);
-    exit;
-}
+$obterParametro = static function (string $nome) use ($payload) {
+    if (is_array($payload) && array_key_exists($nome, $payload)) {
+        return $payload[$nome];
+    }
+    if (array_key_exists($nome, $_POST)) {
+        return $_POST[$nome];
+    }
+    if (array_key_exists($nome, $_GET)) {
+        return $_GET[$nome];
+    }
+    return null;
+};
 
 switch ($acao) {
-    case 'consultar':
-        $idu = $_GET['idu'] ?? $_POST['idu'] ?? ($payload['idu'] ?? null);
-        $chave = $_GET['chave'] ?? $_POST['chave'] ?? ($payload['chave'] ?? null);
-        if (!$idu && $chave) {
-            $idu = $chave;
-        }
-        if (!$idu) {
-            echo json_encode(['erro' => 'Informe o identificador (idu ou chave).'], $jsonFlags);
+    case 'get_registro':
+        $chave = (string) ($obterParametro('chave') ?? '');
+        $chave = trim($chave);
+        if ($chave === '') {
+            echo json_encode(['erro' => 'Informe a chave final.'], $jsonFlags);
             exit;
         }
-        echo json_encode($registroService->consultar($token, $idu), $jsonFlags);
-        break;
 
-    case 'registrar':
-        if ($metodo !== 'POST' && $metodo !== 'GET') {
-            echo json_encode(['erro' => 'Use GET ou POST para registrar.'], $jsonFlags);
-            exit;
-        }
-        if ($payload !== null) {
-            $dados = $payload;
-        } elseif ($metodo === 'POST') {
-            $dados = $_POST;
-        } else {
-            $dados = $_GET;
-        }
-        if (is_array($dados)) {
-            unset($dados['action'], $dados['token']);
-        }
-        echo json_encode($registroService->registrar($token, $dados), $jsonFlags);
-        break;
-
-    case 'chave_para_idu':
-        $chaveConsulta = $_GET['chave'] ?? $_POST['chave'] ?? ($payload['chave'] ?? null);
-        if ($chaveConsulta === null || trim((string) $chaveConsulta) === '') {
-            echo json_encode(['erro' => 'Informe a chave completa.'], $jsonFlags);
-            exit;
-        }
-        $idu = $registroService->getIdFromChave(trim((string) $chaveConsulta));
-        if ($idu === null) {
+        $detalhes = $registroService->getDetalhesFromChave($chave);
+        if ($detalhes === null || empty($detalhes['id'])) {
             echo json_encode(['erro' => 'Chave inválida.'], $jsonFlags);
             exit;
         }
-        echo json_encode(['id' => $idu], $jsonFlags);
-        break;
 
-    case 'chave_para_data':
-        $chaveConsulta = $_GET['chave'] ?? $_POST['chave'] ?? ($payload['chave'] ?? null);
-        if ($chaveConsulta === null || trim((string) $chaveConsulta) === '') {
-            echo json_encode(['erro' => 'Informe a chave completa.'], $jsonFlags);
+        $registro = $registroService->getById($detalhes['id']);
+        if ($registro === null) {
+            echo json_encode(['erro' => 'Registro não encontrado.'], $jsonFlags);
             exit;
         }
-        $data = $registroService->getDataRegistroFromChave(trim((string) $chaveConsulta));
-        if ($data === null) {
-            echo json_encode(['erro' => 'Chave inválida.'], $jsonFlags);
+
+        $permanente = isset($registro['permanente']) ? (int) $registro['permanente'] : 0;
+        $dataFim = $registro['data_fim'] ?? null;
+        $vigente = 1;
+
+        if ($permanente === 0 && $dataFim !== null) {
+            try {
+                $timezone = new \DateTimeZone(date_default_timezone_get());
+                $hoje = new \DateTimeImmutable('today', $timezone);
+                $fim = \DateTimeImmutable::createFromFormat('Y-m-d', $dataFim, $timezone);
+                if ($fim instanceof \DateTimeImmutable && $fim < $hoje) {
+                    $vigente = 0;
+                }
+            } catch (\Throwable $throwable) {
+                $vigente = 1;
+            }
+        }
+
+        echo json_encode([
+            'nome' => $registro['nome_cliente'] ?? null,
+            'email' => $registro['email'] ?? null,
+            'telefone' => $registro['telefone'] ?? null,
+            'data_registro' => $registro['data_registro'] ?? null,
+            'permanente' => $permanente,
+            'datafim' => $dataFim,
+            'nome_sistema' => $registro['nome_sistema'] ?? null,
+            'ativa' => isset($registro['ativo']) ? (int) $registro['ativo'] : 0,
+            'vigente' => $vigente,
+        ], $jsonFlags);
+        exit;
+
+    case 'inserir_registro':
+        $tokenBruto = $obterParametro('token');
+        $token = is_string($tokenBruto) ? trim($tokenBruto) : '';
+        if ($token === '') {
+            echo json_encode(['status' => 'Erro: Token obrigatório.'], $jsonFlags);
             exit;
         }
-        echo json_encode(['data_registro' => $data], $jsonFlags);
-        break;
+
+        $dadosRegistro = [
+            'nome_sistema' => $obterParametro('nome_sistema'),
+            'email' => $obterParametro('email'),
+            'nome_cliente' => $obterParametro('nome'),
+            'telefone' => $obterParametro('telefone'),
+            'permanente' => $obterParametro('permanente'),
+            'data_registro' => $obterParametro('data_registro'),
+            'data_fim' => $obterParametro('datafim') ?? $obterParametro('data_fim'),
+        ];
+
+        $resultado = $registroService->registrar($token, $dadosRegistro);
+        if (isset($resultado['erro'])) {
+            echo json_encode(['status' => 'Erro: ' . $resultado['erro']], $jsonFlags);
+            exit;
+        }
+
+        echo json_encode(['status' => 'Sucesso'], $jsonFlags);
+        exit;
 
     default:
         echo json_encode(['erro' => 'Ação desconhecida.'], $jsonFlags);
+        exit;
 }

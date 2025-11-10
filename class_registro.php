@@ -1,18 +1,15 @@
 <?php
 declare(strict_types=1);
 
+require_once __DIR__ . '/class_chave_registro.php';
+
 final class RegistroService
 {
     private const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-    private const POSITION_MAP = [0, 3, 5, 7, 9, 10, 12, 14, 16, 18, 19, 21, 22, 23, 24];
-    private const SHIFT_MAP = [5, 11, 7, 19, 13, 3, 17, 23, 9, 2, 15, 6, 21, 4, 8];
-    private const DATE_POSITIONS = [1, 2, 4, 6, 8, 11, 13];
-    private const CHECK_POSITIONS = [15, 17, 20];
-    private const DATE_CODE_LENGTH = 7;
-    private const DATE_REFERENCE = '1970-01-01 00:00:00';
 
     private \PDO $pdo;
     private string $token;
+    private ChaveRegistro $chaveRegistro;
 
     public function __construct(string $dbPath, string $token)
     {
@@ -20,6 +17,7 @@ final class RegistroService
         $this->pdo = new \PDO('sqlite:' . $dbPath);
         $this->pdo->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
         $this->pdo->exec('PRAGMA foreign_keys = ON');
+        $this->chaveRegistro = new ChaveRegistro();
         $this->ensureSchema();
     }
 
@@ -189,12 +187,12 @@ final class RegistroService
         $this->requireSistemaExiste($nomeSistema);
         $dataRegistro = $this->normalizeDate($data['data_registro'] ?? null);
         $dataFim = $this->normalizeOptionalDate($data['data_fim'] ?? null);
-        $ativo = isset($data['ativo']) ? (int) !empty($data['ativo']) : 1;
-        $agora = date('Y-m-d H:i:s');
-        $chaveFinal = $this->buildChaveFinal($id, $dataRegistro);
         if ($permanente) {
             $dataFim = null;
         }
+        $ativo = isset($data['ativo']) ? (int) !empty($data['ativo']) : 1;
+        $agora = date('Y-m-d H:i:s');
+        $chaveFinal = $this->chaveRegistro->gerar($id, $nomeSistema, $dataRegistro, $permanente, $dataFim);
 
         $stmt = $this->pdo->prepare(
             'INSERT INTO registros (
@@ -245,7 +243,7 @@ final class RegistroService
         if ($permanente) {
             $dataFim = null;
         }
-        $chaveFinal = $this->buildChaveFinal($id, $dataRegistro);
+        $chaveFinal = $this->chaveRegistro->gerar($id, $nomeSistema, $dataRegistro, $permanente, $dataFim);
 
         $stmt = $this->pdo->prepare(
             'UPDATE registros SET
@@ -319,6 +317,8 @@ final class RegistroService
                 'chave_final' => $registro['chave_final'],
                 'id' => $registro['id'],
                 'data_registro' => $registro['data_registro'] ?? null,
+                'data_fim' => $registro['data_fim'] ?? null,
+                'permanente' => isset($registro['permanente']) ? (int) $registro['permanente'] : null,
                 'nome_sistema' => $registro['nome_sistema'] ?? null,
                 'nome_amigavel' => $registro['nome_amigavel'] ?? null,
             ]
@@ -352,53 +352,52 @@ final class RegistroService
         return $registro;
     }
 
-    public function buildChaveFinal(string $id, string $dataRegistro): string
-    {
-        if (strlen($id) !== 15) {
-            throw new \InvalidArgumentException('ID precisa ter 15 caracteres.');
-        }
-        $alphabet = self::ALPHABET;
-        $alphabetLength = strlen($alphabet);
+    public function buildChaveFinal(
+        string $id,
+        string $dataRegistro,
+        int $permanente = 0,
+        ?string $dataFim = null,
+        ?string $nomeSistema = null
+    ): string {
+        $permanente = $permanente ? 1 : 0;
+        $dataRegistroNormalizada = $this->normalizeDate($dataRegistro);
+        $dataFimNormalizada = $permanente ? null : $this->normalizeOptionalDate($dataFim);
 
-        for ($i = 0; $i < 15; $i++) {
-            if (strpos($alphabet, $id[$i]) === false) {
-                throw new \RuntimeException('ID apresenta caractere inválido.');
+        if ($nomeSistema === null || $nomeSistema === '') {
+            $registro = $this->getById($id);
+            if ($registro === null || empty($registro['nome_sistema'])) {
+                throw new \InvalidArgumentException('Informe o nome do sistema para gerar a chave.');
+            }
+            $nomeSistema = (string) $registro['nome_sistema'];
+            if (!$permanente && $dataFimNormalizada === null && array_key_exists('data_fim', $registro)) {
+                $dataFimNormalizada = $this->normalizeOptionalDate($registro['data_fim']);
+            }
+            if (isset($registro['permanente'])) {
+                $permanente = (int) $registro['permanente'];
+                if ($permanente) {
+                    $dataFimNormalizada = null;
+                }
             }
         }
 
-        $dataRegistro = $this->normalizeDate($dataRegistro);
-        $dateCode = $this->encodeDateCode($dataRegistro);
-
-        $encoded = array_fill(0, 25, $alphabet[0]);
-
-        for ($i = 0; $i < 15; $i++) {
-            $char = $id[$i];
-            $index = strpos($alphabet, $char);
-            $shift = self::SHIFT_MAP[$i];
-            $pos = self::POSITION_MAP[$i];
-            $encoded[$pos] = $alphabet[($index + $shift) % $alphabetLength];
+        $nomeSistemaSanitizado = $this->sanitizeNomeSistema($nomeSistema);
+        if ($nomeSistemaSanitizado === '') {
+            throw new \InvalidArgumentException('Informe um nome técnico válido (somente letras, números, hífen e underline).');
         }
 
-        foreach (self::DATE_POSITIONS as $offset => $position) {
-            $encoded[$position] = $dateCode[$offset];
-        }
-
-        $hash = hash('sha256', $id . $dateCode);
-        $checksumSeed = $this->checksumVector($id, $dateCode);
-        foreach (self::CHECK_POSITIONS as $idx => $position) {
-            $segment = substr($hash, $idx * 2, 2);
-            $value = hexdec($segment);
-            $modifier = ($checksumSeed[$idx] + $value + $idx) % $alphabetLength;
-            $encoded[$position] = $alphabet[$modifier];
-        }
-
-        return $id . '-' . implode('', $encoded);
+        return $this->chaveRegistro->gerar(
+            $id,
+            $nomeSistemaSanitizado,
+            $dataRegistroNormalizada,
+            $permanente,
+            $dataFimNormalizada
+        );
     }
 
     public function decodeChave(string $chave): ?string
     {
-        $detalhes = $this->parseChave($chave);
-        return $detalhes['id'] ?? null;
+        $detalhes = $this->chaveRegistro->decodificar($chave);
+        return isset($detalhes['erro']) ? null : ($detalhes['idu'] ?? null);
     }
 
     public function getIdFromChave(string $chave): ?string
@@ -408,111 +407,52 @@ final class RegistroService
 
     public function getDataRegistroFromChave(string $chave): ?string
     {
-        $detalhes = $this->parseChave($chave);
+        $detalhes = $this->getDetalhesFromChave($chave);
         return $detalhes['data_registro'] ?? null;
     }
 
-    private function parseChave(string $chave): ?array
+    public function getDataFimFromChave(string $chave): ?string
     {
-        $partes = explode('-', $chave, 2);
-        if (count($partes) !== 2) {
-            return null;
-        }
-        [$iduInformado, $bloc] = $partes;
-        if (strlen($iduInformado) !== 15 || strlen($bloc) !== 25) {
-            return null;
-        }
+        $detalhes = $this->getDetalhesFromChave($chave);
+        return $detalhes['data_fim'] ?? null;
+    }
 
-        $alphabet = self::ALPHABET;
-        $alphabetLength = strlen($alphabet);
-        $caracteres = str_split($bloc);
-        $recuperado = '';
-
-        for ($i = 0; $i < 15; $i++) {
-            $pos = self::POSITION_MAP[$i];
-            $encodedChar = $caracteres[$pos] ?? null;
-            if ($encodedChar === null) {
-                return null;
-            }
-            $encodedIndex = strpos($alphabet, $encodedChar);
-            if ($encodedIndex === false) {
-                return null;
-            }
-            $shift = self::SHIFT_MAP[$i];
-            $originalIndex = ($encodedIndex - $shift) % $alphabetLength;
-            if ($originalIndex < 0) {
-                $originalIndex += $alphabetLength;
-            }
-            $recuperado .= $alphabet[$originalIndex];
-        }
-
-        if ($recuperado !== $iduInformado) {
+    public function getDetalhesFromChave(string $chave): ?array
+    {
+        $detalhes = $this->chaveRegistro->decodificar($chave);
+        if (isset($detalhes['erro'])) {
             return null;
         }
 
-        $dateCode = '';
-        foreach (self::DATE_POSITIONS as $position) {
-            $char = $caracteres[$position] ?? null;
-            if ($char === null || strpos($alphabet, $char) === false) {
-                return null;
-            }
-            $dateCode .= $char;
-        }
-
-        $dataRegistro = $this->decodeDateCode($dateCode);
-        if ($dataRegistro === null) {
-            return null;
-        }
-
-        $hash = hash('sha256', $recuperado . $dateCode);
-        $checksumSeed = $this->checksumVector($recuperado, $dateCode);
-        foreach (self::CHECK_POSITIONS as $idx => $position) {
-            $segment = substr($hash, $idx * 2, 2);
-            $value = hexdec($segment);
-            $modifier = ($checksumSeed[$idx] + $value + $idx) % $alphabetLength;
-            $expectedChar = $alphabet[$modifier];
-            if (($caracteres[$position] ?? null) !== $expectedChar) {
-                return null;
-            }
-        }
-
-        return [
-            'id' => $recuperado,
-            'data_registro' => $dataRegistro,
+        $resultado = [
+            'id' => $detalhes['idu'] ?? null,
+            'data_registro' => $detalhes['data_registro'] ?? null,
+            'data_fim' => $detalhes['data_fim'] ?? null,
+            'permanente' => isset($detalhes['permanente']) ? (int) $detalhes['permanente'] : null,
+            'nome_sistema' => $detalhes['nome_sistema'] ?? null,
         ];
+
+        if (!empty($resultado['id'])) {
+            $registro = $this->getById($resultado['id']);
+            if ($registro !== null) {
+                if ($resultado['nome_sistema'] === null && isset($registro['nome_sistema'])) {
+                    $resultado['nome_sistema'] = $registro['nome_sistema'];
+                }
+                if ($resultado['permanente'] === null && isset($registro['permanente'])) {
+                    $resultado['permanente'] = (int) $registro['permanente'];
+                }
+                if ($resultado['data_fim'] === null && array_key_exists('data_fim', $registro)) {
+                    $resultado['data_fim'] = $registro['data_fim'];
+                }
+                if ($resultado['data_registro'] === null && isset($registro['data_registro'])) {
+                    $resultado['data_registro'] = $registro['data_registro'];
+                }
+            }
+        }
+
+        return $resultado['id'] !== null ? $resultado : null;
     }
 
-    private function checksumVector(string $id, string $dateCode): array
-    {
-        $alphabet = self::ALPHABET;
-        $length = strlen($alphabet);
-        $sum = 0;
-        $idLength = strlen($id);
-        for ($i = 0; $i < $idLength; $i++) {
-            $index = strpos($alphabet, $id[$i]);
-            if ($index === false) {
-                $index = $i % $length;
-            }
-            $sum += ($index + ($i * 3) + 7);
-        }
-
-        $dateLength = strlen($dateCode);
-        for ($j = 0; $j < $dateLength; $j++) {
-            $index = strpos($alphabet, $dateCode[$j]);
-            if ($index === false) {
-                $index = 0;
-            }
-            $sum += ($index + ($j * 5) + 11);
-        }
-
-        $base = $sum % $length;
-        $valores = [];
-        $totalChecks = count(self::CHECK_POSITIONS);
-        for ($k = 0; $k < $totalChecks; $k++) {
-            $valores[$k] = ($base + (($k + 1) * 9) + ($sum % ($k + 3))) % $length;
-        }
-        return $valores;
-    }
 
     private function mapRegistroRow(array $row): array
     {
@@ -604,92 +544,6 @@ final class RegistroService
         return null;
     }
 
-    private function encodeDateCode(string $dataRegistro): string
-    {
-        $timezoneLocal = new \DateTimeZone(date_default_timezone_get());
-        $timezoneUtc = new \DateTimeZone('UTC');
-        $referencia = new \DateTimeImmutable(self::DATE_REFERENCE, $timezoneUtc);
-        $data = \DateTimeImmutable::createFromFormat('Y-m-d H:i:s', $dataRegistro, $timezoneLocal);
-        if ($data === false) {
-            throw new \InvalidArgumentException('Data de registro inválida para chave.');
-        }
-        $dataUtc = $data->setTimezone($timezoneUtc);
-        $diferenca = $dataUtc->getTimestamp() - $referencia->getTimestamp();
-        if ($diferenca < 0) {
-            throw new \InvalidArgumentException('Data de registro anterior à referência permitida.');
-        }
-        $minutos = intdiv($diferenca, 60);
-        return $this->encodeNumberBase32($minutos, self::DATE_CODE_LENGTH);
-    }
-
-    private function decodeDateCode(string $code): ?string
-    {
-        if (strlen($code) !== self::DATE_CODE_LENGTH) {
-            return null;
-        }
-        try {
-            $minutos = $this->decodeNumberBase32($code);
-        } catch (\InvalidArgumentException $exception) {
-            return null;
-        }
-
-        $timezoneUtc = new \DateTimeZone('UTC');
-        $referencia = new \DateTimeImmutable(self::DATE_REFERENCE, $timezoneUtc);
-        try {
-            $intervalo = \DateInterval::createFromDateString($minutos . ' minutes');
-            if ($intervalo === false) {
-                return null;
-            }
-            $dataUtc = $referencia->add($intervalo);
-        } catch (\Throwable $throwable) {
-            return null;
-        }
-
-        $timezoneLocal = new \DateTimeZone(date_default_timezone_get());
-        return $dataUtc->setTimezone($timezoneLocal)->format('Y-m-d H:i:s');
-    }
-
-    private function encodeNumberBase32(int $valor, int $tamanho): string
-    {
-        if ($valor < 0) {
-            throw new \InvalidArgumentException('Valor negativo não suportado para codificação.');
-        }
-        $alphabet = self::ALPHABET;
-        $base = strlen($alphabet);
-        $capacidade = 1;
-        for ($i = 0; $i < $tamanho; $i++) {
-            $capacidade *= $base;
-        }
-        if ($valor >= $capacidade) {
-            throw new \InvalidArgumentException('Valor excede a capacidade de codificação.');
-        }
-
-        $chars = array_fill(0, $tamanho, $alphabet[0]);
-        for ($pos = $tamanho - 1; $pos >= 0; $pos--) {
-            $chars[$pos] = $alphabet[$valor % $base];
-            $valor = intdiv($valor, $base);
-        }
-
-        return implode('', $chars);
-    }
-
-    private function decodeNumberBase32(string $codigo): int
-    {
-        $alphabet = self::ALPHABET;
-        $base = strlen($alphabet);
-        $resultado = 0;
-        $length = strlen($codigo);
-        for ($i = 0; $i < $length; $i++) {
-            $char = $codigo[$i];
-            $index = strpos($alphabet, $char);
-            if ($index === false) {
-                throw new \InvalidArgumentException('Caractere inválido na sequência codificada.');
-            }
-            $resultado = ($resultado * $base) + $index;
-        }
-        return $resultado;
-    }
-
     private function ensureLegacyColumns(): void
     {
         $this->ensureColumn('sistemas', 'nome_amigavel', "TEXT NOT NULL DEFAULT ''");
@@ -763,14 +617,51 @@ final class RegistroService
         $this->pdo->exec('UPDATE registros SET ativo = 1 WHERE ativo IS NULL');
 
         $stmt = $this->pdo->query(
-            "SELECT id, data_registro FROM registros WHERE chave_final IS NULL OR chave_final = ''"
+            'SELECT id, nome_sistema, data_registro, data_fim, permanente, chave_final FROM registros'
+        );
+        $registros = $stmt ? $stmt->fetchAll(\PDO::FETCH_ASSOC) : [];
+        if ($registros !== []) {
+            $update = $this->pdo->prepare('UPDATE registros SET chave_final = :chave WHERE id = :id');
+            foreach ($registros as $registro) {
+                $dataRegistro = $registro['data_registro'] ?: $agora;
+                $permanente = isset($registro['permanente']) ? (int) $registro['permanente'] : 0;
+                $dataFimBanco = $permanente ? null : ($registro['data_fim'] ?? null);
+                $dataFimNormalizada = $permanente ? null : $this->normalizeOptionalDate($dataFimBanco);
+                $nomeSistema = $this->sanitizeNomeSistema($registro['nome_sistema'] ?? 'default');
+                $chave = $this->chaveRegistro->gerar(
+                    $registro['id'],
+                    $nomeSistema,
+                    $this->normalizeDate($dataRegistro),
+                    $permanente,
+                    $dataFimNormalizada
+                );
+                if ($chave !== ($registro['chave_final'] ?? '')) {
+                    $update->execute([
+                        ':chave' => $chave,
+                        ':id' => $registro['id'],
+                    ]);
+                }
+            }
+        }
+
+        $stmt = $this->pdo->query(
+            "SELECT id, nome_sistema, data_registro, data_fim, permanente FROM registros WHERE chave_final IS NULL OR chave_final = ''"
         );
         $pendentes = $stmt ? $stmt->fetchAll(\PDO::FETCH_ASSOC) : [];
         if ($pendentes !== []) {
             $update = $this->pdo->prepare('UPDATE registros SET chave_final = :chave WHERE id = :id');
             foreach ($pendentes as $registro) {
                 $data = $registro['data_registro'] ?: $agora;
-                $chave = $this->buildChaveFinal($registro['id'], $data);
+                $permanenteRegistro = isset($registro['permanente']) ? (int) $registro['permanente'] : 0;
+                $nomeSistema = $this->sanitizeNomeSistema($registro['nome_sistema'] ?? 'default');
+                $dataFimRegistro = $permanenteRegistro ? null : $this->normalizeOptionalDate($registro['data_fim'] ?? null);
+                $chave = $this->chaveRegistro->gerar(
+                    $registro['id'],
+                    $nomeSistema,
+                    $this->normalizeDate($data),
+                    $permanenteRegistro,
+                    $dataFimRegistro
+                );
                 $update->execute([
                     ':chave' => $chave,
                     ':id' => $registro['id'],

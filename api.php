@@ -29,12 +29,15 @@ $endpointUrl = $baseUrl . '/api_endpoint.php';
     <section class="mb-4">
         <h2 class="h5">Como funciona</h2>
         <ol class="mb-3">
-            <li>Monte a URL: <code><?php echo h($endpointUrl); ?>?action=NOME_DA_ACAO&amp;token=SEU_TOKEN...</code></li>
-            <li>Inclua os parâmetros específicos da ação (GET ou POST).</li>
-            <li>Leia a resposta JSON. Em caso de erro, haverá um campo <code>erro</code> com a mensagem.</li>
+            <li>Monte a URL: <code><?php echo h($endpointUrl); ?>?action=NOME_DA_ACAO&amp;...</code></li>
+            <li>Envie os parâmetros exigidos (GET, POST tradicional ou JSON).</li>
+            <li>Leia a resposta JSON. Você receberá os campos solicitados ou uma mensagem de erro.</li>
         </ol>
-        <p class="mb-1"><strong>Token</strong>: utilize o valor definido em <code>config.php</code>. Sem ele a API retorna <code>{"erro": "Token inválido."}</code>.</p>
-        <p class="mb-0"><strong>Formato da resposta</strong>: JSON com campos de dados em caso de sucesso ou <code>{"erro": "mensagem"}</code> quando algo falha.</p>
+        <p class="mb-1"><strong>Token</strong>: obrigatório apenas para <code>inserir_registro</code>. Use o valor definido em <code>config.php</code>.</p>
+        <p class="mb-0"><strong>Formato das respostas</strong>:
+            <code>get_registro</code> retorna os dados completos do cliente ou <code>{"erro": "mensagem"}</code>.
+            <code>inserir_registro</code> retorna sempre <code>{"status": "Sucesso"}</code> ou <code>{"status": "Erro: ..."}</code>.
+        </p>
     </section>
 
     <section class="mb-4">
@@ -42,85 +45,48 @@ $endpointUrl = $baseUrl . '/api_endpoint.php';
         <p class="text-muted">Clique para ver parâmetros, exemplos prontos de URL e respostas.</p>
 
         <details class="mb-3" open>
-            <summary class="h6 mb-0">1. Consultar licença</summary>
+            <summary class="h6 mb-0">1. Validar registro (público)</summary>
             <div class="mt-3">
-                <p><strong>Action:</strong> <code>consultar</code></p>
-                <p><strong>Parâmetros obrigatórios:</strong></p>
-                <ul>
-                    <li><code>token</code> — credencial da API.</li>
-                    <li><code>idu</code> — informe o identificador de 15 caracteres <em>ou</em> a chave completa. Você também pode mandar pelo parâmetro <code>chave</code>.</li>
-                </ul>
+                <p><strong>Action:</strong> <code>get_registro</code></p>
+                <p><strong>Parâmetros:</strong> apenas <code>chave</code> com a chave-final completa. Não é necessário enviar token.</p>
                 <p><strong>Exemplo (GET):</strong></p>
-<pre><code><?php echo h($endpointUrl); ?>?action=consultar&amp;token=SEU_TOKEN&amp;idu=ABC123DEF456GHI</code></pre>
-                <p><strong>Resposta com registro:</strong></p>
+<pre><code><?php echo h($endpointUrl); ?>?action=get_registro&amp;chave=ABC123DEF456GHI-CADEIA...</code></pre>
+                <p><strong>Resposta (sucesso):</strong></p>
 <pre><code>{
-  "id": "ABC123DEF456GHI",
-  "nome_cliente": "Nome",
-  "nome_sistema": "file_splitter",
-  "nome_amigavel": "File Splitter",
+  "nome": "Cliente de Exemplo",
   "email": "cliente@exemplo.com",
   "telefone": "",
-  "numero_pedido": "",
-  "permanente": 0,
   "data_registro": "2025-11-09 14:32:00",
-  "data_fim": null,
-  "ativo": 1,
-  "chave_final": "ABC123DEF456GHI-CADEIA..."
+  "permanente": 0,
+  "datafim": "2026-11-09",
+  "nome_sistema": "file_splitter",
+  "ativa": 1,
+  "vigente": 1
 }</code></pre>
-                <p><strong>Quando não encontra:</strong> <code>{"erro": "Registro não encontrado."}</code></p>
+                <p><strong>Resposta (expirada):</strong> igual ao sucesso, porém <code>vigente</code> = 0 quando <code>permanente</code> = 0 e <code>datafim</code> é anterior ao dia atual.</p>
+                <p><strong>Erros possíveis:</strong> <code>{"erro": "Chave inválida."}</code>, <code>{"erro": "Registro não encontrado."}</code>.</p>
             </div>
         </details>
 
         <details class="mb-3">
-            <summary class="h6 mb-0">2. Registrar licença</summary>
+            <summary class="h6 mb-0">2. Inserir registro (privado)</summary>
             <div class="mt-3">
-                <p><strong>Action:</strong> <code>registrar</code></p>
-                <p>Disponível por GET ou POST. Para POST você pode enviar JSON ou formulário tradicional.</p>
-                <p><strong>Parâmetros obrigatórios:</strong> <code>token</code>, <code>nome_sistema</code> (deve existir em “Sistemas”), <code>email</code>.</p>
-                <p><strong>Parâmetros opcionais:</strong> <code>nome_cliente</code>, <code>telefone</code>, <code>numero_pedido</code>, <code>permanente</code> (1 ou 0), <code>ativo</code> (1 ou 0), <code>data_registro</code> (formato <code>AAAA-MM-DD HH:ii[:ss]</code> ou <code>AAAA-MM-DDTHH:ii</code>), <code>data_fim</code> (formato <code>AAAA-MM-DD</code>).</p>
-                <p><strong>Exemplo (GET simples):</strong></p>
-<pre><code><?php echo h($endpointUrl); ?>?action=registrar&amp;token=SEU_TOKEN&amp;nome_sistema=file_splitter&amp;email=cliente@exemplo.com&amp;nome_cliente=Cliente</code></pre>
+                <p><strong>Action:</strong> <code>inserir_registro</code></p>
+                <p>Requer o token configurado em <code>config.php</code>. Aceita requisições GET, POST (form-data) ou JSON.</p>
+                <p><strong>Parâmetros obrigatórios:</strong> <code>token</code>, <code>nome_sistema</code> (já cadastrado em “Sistemas”), <code>email</code>.</p>
+                <p><strong>Parâmetros opcionais:</strong> <code>nome</code>, <code>telefone</code>, <code>permanente</code> (0 ou 1), <code>data_registro</code> (<code>AAAA-MM-DD HH:ii[:ss]</code>), <code>datafim</code> (<code>AAAA-MM-DD</code>).</p>
                 <p><strong>Exemplo (POST JSON):</strong></p>
 <pre><code>{
+  "action": "inserir_registro",
   "token": "SEU_TOKEN",
   "nome_sistema": "file_splitter",
   "email": "cliente@exemplo.com",
-  "nome_cliente": "Cliente de Exemplo",
+  "nome": "Cliente Teste",
   "permanente": 0,
-  "data_registro": "2025-11-09T14:32"
+  "data_registro": "2025-11-09 14:32",
+  "datafim": "2026-11-09"
 }</code></pre>
-                <p><strong>Resposta:</strong></p>
-<pre><code>{
-  "chave_final": "ABC123DEF456GHI-CADEIA...",
-  "id": "ABC123DEF456GHI",
-  "data_registro": "2025-11-09 14:32:00",
-  "nome_sistema": "file_splitter",
-  "nome_amigavel": "File Splitter"
-}</code></pre>
-                <p>Falhas retornam <code>{"erro": "mensagem"}</code>.</p>
-            </div>
-        </details>
-
-        <details class="mb-3">
-            <summary class="h6 mb-0">3. Obter IDU a partir da chave</summary>
-            <div class="mt-3">
-                <p><strong>Action:</strong> <code>chave_para_idu</code></p>
-                <p><strong>Parâmetros:</strong> <code>token</code>, <code>chave</code> (chave final completa).</p>
-                <p><strong>Exemplo (GET):</strong></p>
-<pre><code><?php echo h($endpointUrl); ?>?action=chave_para_idu&amp;token=SEU_TOKEN&amp;chave=ABC123DEF456GHI-CADEIA</code></pre>
-                <p><strong>Resposta:</strong> <code>{"id": "ABC123DEF456GHI"}</code></p>
-                <p>Em caso de chave inválida: <code>{"erro": "Chave inválida."}</code></p>
-            </div>
-        </details>
-
-        <details class="mb-3">
-            <summary class="h6 mb-0">4. Obter data gravada na chave</summary>
-            <div class="mt-3">
-                <p><strong>Action:</strong> <code>chave_para_data</code></p>
-                <p><strong>Parâmetros:</strong> <code>token</code>, <code>chave</code>.</p>
-                <p><strong>Exemplo (GET):</strong></p>
-<pre><code><?php echo h($endpointUrl); ?>?action=chave_para_data&amp;token=SEU_TOKEN&amp;chave=ABC123DEF456GHI-CADEIA</code></pre>
-                <p><strong>Resposta:</strong> <code>{"data_registro": "2025-11-09 14:32:00"}</code></p>
+                <p><strong>Resposta:</strong> <code>{"status": "Sucesso"}</code> ou <code>{"status": "Erro: mensagem"}</code>.</p>
             </div>
         </details>
     </section>
@@ -128,10 +94,10 @@ $endpointUrl = $baseUrl . '/api_endpoint.php';
     <section class="mb-4">
         <h2 class="h5">Erros comuns</h2>
         <ul>
-            <li><code>{"erro": "Token inválido."}</code> — confirme o parâmetro <code>token</code>.</li>
-            <li><code>{"erro": "Informe o identificador (idu ou chave)."}</code> — faltou <code>idu</code> ou <code>chave</code> na consulta.</li>
-            <li><code>{"erro": "Chave inválida."}</code> — a chave informada não bate com o padrão ou foi adulterada.</li>
-            <li><code>{"erro": "Campos obrigatórios ausentes."}</code> — tente registrar uma licença sem os parâmetros mínimos.</li>
+            <li><code>{"erro": "Chave inválida."}</code> — formato incorreto ou chave adulterada.</li>
+            <li><code>{"erro": "Registro não encontrado."}</code> — a chave é válida, porém não está cadastrada.</li>
+            <li><code>{"status": "Erro: Token obrigatório."}</code> — enviado para <code>inserir_registro</code> sem token.</li>
+            <li><code>{"status": "Erro: mensagem"}</code> — problemas de validação ao inserir (campos ausentes, sistema inexistente, etc.).</li>
         </ul>
     </section>
 
@@ -144,8 +110,9 @@ $registro = new RegistroService($config['db_path'], $config['token']);
 
 $idu = $registro->getIdFromChave($chaveFinal);             // IDU ou null
 $dados = $registro->consultar($config['token'], $idu);      // Dados completos da licença
-$data = $registro->getDataRegistroFromChave($chaveFinal);   // 'Y-m-d H:i:s' ou null</code></pre>
-        <p class="mb-0">Esses métodos seguem a mesma regra da API: se a chave for inválida, retornam <code>null</code> ou um array com <code>erro</code>.</p>
+$data = $registro->getDataRegistroFromChave($chaveFinal);   // 'Y-m-d H:i:s' ou null
+$detalhes = $registro->getDetalhesFromChave($chaveFinal);   // ['id', 'data_registro', 'data_fim', 'permanente']</code></pre>
+    <p class="mb-0">Esses métodos seguem a mesma regra da API: se a chave for inválida, retornam <code>null</code> ou um array com <code>erro</code>.</p>
     </section>
 </div>
 </body>

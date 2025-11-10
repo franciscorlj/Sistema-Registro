@@ -40,6 +40,7 @@ function formatarDataSimples(?string $valor): string
             <a class="btn btn-success btn-sm" href="registro_form.php">Novo Registro</a>
             <a class="btn btn-primary btn-sm" href="sistemas.php">Sistemas</a>
             <a class="btn btn-secondary btn-sm" href="backup.php">Backup</a>
+            <a class="btn btn-warning btn-sm" href="decodificar.php">Decodificar</a>
             <a class="btn btn-info btn-sm" href="api.php">API</a>
             <a class="btn btn-outline-light btn-sm" href="proc_logout.php">Sair</a>
         </div>
